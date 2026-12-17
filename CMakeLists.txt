@@ -35,7 +35,7 @@ set(PLUGIN_DISPLAY_NAME "Twisted Shaders")
 set(PLUGIN_LOG_NAME "TwistedShaders")
 # Twisted Shaders release version, tagged ts-v<version>. PROJECT_VERSION stays the Community Shaders
 # base it is built on: the SKSE plugin version, config upgrades, shader caches and preset checks use it.
-set(PLUGIN_RELEASE_VERSION "1.0.2")
+set(PLUGIN_RELEASE_VERSION "1.1.0")
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
@@ -202,6 +202,8 @@ target_include_directories(
 )
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE SK_HDR_PNG_COMMUNITY_SHADERS)
+# Twisted Shaders only: the Soft Body patches for other forks are built without it
+target_compile_definitions(${PROJECT_NAME} PRIVATE SOFT_BODY_LAYERS)
 
 target_link_libraries(
     ${PROJECT_NAME}

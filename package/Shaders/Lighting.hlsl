@@ -27,6 +27,10 @@
 #	include "SoftBody/SoftBody.hlsli"
 #endif
 
+#if defined(FUR_SHELLS)
+#	include "FurShells/FurShells.hlsli"
+#endif
+
 #if defined(BODY_FLUIDS) && defined(PSHADER) && !defined(LANDSCAPE)
 #	define BODY_FLUIDS_PS
 #	include "BodyFluids/BodyFluids.hlsli"
@@ -82,6 +86,9 @@ struct VS_INPUT
 #	if defined(EYE)
 	float EyeParameter: TEXCOORD2;
 #	endif  // EYE
+#	if defined(FUR_SHELLS)
+	uint InstanceID: SV_INSTANCEID;
+#	endif
 };
 #endif
 
@@ -120,6 +127,13 @@ struct RasterOutput
 
 	float3 ModelPosition: TEXCOORD12;
 
+#if defined(FUR_SHELLS)
+	nointerpolation float FurShell: TEXCOORD14;  // layer height, 0 for the base surface
+	float4 FurRoot: TEXCOORD15;                  // clip position of the strand's root
+#endif
+
+	// Last: a pixel shader without Skinned, as the engine builds for meshes without model space normals, does not read
+	// it, and it may only leave out outputs at the end
 #if defined(SOFT_BODY) && defined(SKINNED)
 	float4 SoftBodyContact: TEXCOORD13;  // pressure, stretch, curve weight; w: 1 on a shape the soft body plugin publishes
 #endif
@@ -213,6 +227,19 @@ VS_OUTPUT main(VS_INPUT input)
 
 	precise float4 previousInputPosition = inputPosition;
 
+#	if defined(FUR_SHELLS)
+	const float furShell = FurShells::GetShell(input.InstanceID);
+	const float4 furRootPosition = inputPosition;
+#		if defined(MODELSPACENORMALS)
+	const float3 furNormal = FurShells::GetModelNormal(input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy);
+#		else
+	const float3 furNormal = input.Normal.xyz * 2.0 - 1.0;
+#		endif
+	const float3 furOffset = furNormal * (FurShells::Length * furShell);
+	inputPosition.xyz += furOffset;
+	previousInputPosition.xyz += furOffset;
+#	endif
+
 #	if defined(TREE_ANIM)
 	precise float2 treeShiftVector = GetTreeShiftVector(input.Position, input.Color);
 	float3 normal = -1.0.xxx + 2.0.xxx * input.Normal.xyz;
@@ -249,6 +276,16 @@ VS_OUTPUT main(VS_INPUT input)
 	worldPosition.xyz += softBody.Offset;
 #		endif
 
+#		if defined(FUR_SHELLS)
+	float3 furRootWorld = mul(furRootPosition, transpose(worldMatrix));
+#			if defined(SOFT_BODY_VS)
+	furRootWorld += softBody.Offset;
+#			endif
+	const float3 furDisplacement = FurShells::GetDisplacement(furShell, length(mul((float3x3)worldMatrix, furNormal)));
+	worldPosition.xyz += furDisplacement;
+	previousWorldPosition.xyz += furDisplacement;
+#		endif
+
 	float4 viewPos = mul(ViewProj, worldPosition);
 #	else  // !SKINNED
 #		if defined(TREE_WIND_VS)
@@ -257,9 +294,18 @@ VS_OUTPUT main(VS_INPUT input)
 	precise float4 previousWorldPosition = float4(mul(PreviousWorld, inputPosition), 1);
 #		endif
 	precise float4 worldPosition = float4(mul(World, inputPosition), 1);
+#		if defined(FUR_SHELLS)
+	const float3 furRootWorld = mul(World, furRootPosition);
+	const float3 furDisplacement = FurShells::GetDisplacement(furShell, length(mul((float3x3)World, furNormal)));
+	worldPosition.xyz += furDisplacement;
+	previousWorldPosition.xyz += furDisplacement;
+#		endif
 	precise float4x4 world4x4 = float4x4(World[0], World[1], World[2], float4(0, 0, 0, 1));
 	precise float4x4 modelView = mul(ViewProj, world4x4);
 	float4 viewPos = mul(modelView, inputPosition);
+#		if defined(FUR_SHELLS)
+	viewPos += mul(ViewProj, float4(furDisplacement, 0.0));
+#		endif
 #	endif  // SKINNED
 
 	vsout.Position = viewPos;
@@ -363,6 +409,11 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, boneRSMatrix, ViewProj);
 #	endif
 
+#	if defined(FUR_SHELLS)
+	vsout.FurShell = furShell;
+	vsout.FurRoot = mul(ViewProj, float4(furRootWorld, 1.0));
+#	endif
+
 	return vsout;
 }
 
@@ -457,6 +508,10 @@ VS_OUTPUT StrandMain(uint vertexID : SV_VertexID, uint segment : SV_InstanceID)
 	SOFT_BODY_BLEND(FogParam);
 	SOFT_BODY_BLEND(ModelPosition);
 	SOFT_BODY_BLEND(SoftBodyContact);
+#		if defined(FUR_SHELLS)
+	vsout.FurShell = patch[0].FurShell;
+	SOFT_BODY_BLEND(FurRoot);
+#		endif
 
 	SoftBody::Bulge bulge = SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
 		patch[0].WorldPosition.xyz, patch[1].WorldPosition.xyz, patch[2].WorldPosition.xyz, uvw);
@@ -464,6 +519,10 @@ VS_OUTPUT StrandMain(uint vertexID : SV_VertexID, uint segment : SV_InstanceID)
 	vsout.WorldPosition.xyz += bulge.World;
 	vsout.PreviousWorldPosition.xyz += SoftBody::GetPreviousBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
 		patch[0].PreviousWorldPosition.xyz, patch[1].PreviousWorldPosition.xyz, patch[2].PreviousWorldPosition.xyz, uvw);
+#		if defined(FUR_SHELLS)
+	// The root lies on the curved base surface too
+	vsout.FurRoot += bulge.Clip;
+#		endif
 	return vsout;
 }
 #	endif
@@ -1124,6 +1183,7 @@ bool UseSkylightingShadowVisibility()
 #	define LinearSampler SampColorSampler
 
 #	include "Common/ShadowSampling.hlsli"
+#	include "Common/WindowShadow.hlsli"
 
 #	if defined(IBL)
 #		include "IBL/IBL.hlsli"
@@ -1137,8 +1197,9 @@ bool UseSkylightingShadowVisibility()
 #		define OIT_WRITE_DEPTH 1
 #		include "OIT/OITCapture.hlsli"
 #	endif
-// Body Fluids' strands leave out part of what they draw, and there the depth must be left alone too.
-#	if defined(OIT) && !defined(BODY_FLUIDS_VOLUME)
+// Body Fluids' strands leave out part of what they draw, and there the depth must be left alone too. Fur's shading
+// pass writes no depth and only shades what its prepass wrote; the prepass discards the gaps between strands.
+#	if (defined(OIT) && !defined(BODY_FLUIDS_VOLUME)) || (defined(FUR_SHELLS) && !defined(FUR_SHELLS_DEPTH))
 #		define EARLY_DEPTH_STENCIL [earlydepthstencil]
 #	else
 #		define EARLY_DEPTH_STENCIL
@@ -1237,8 +1298,12 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 
 #		if !defined(TREE_ANIM) && !defined(LOD)
 	// Fix incorrect vertex normals on double-sided meshes
-#			if defined(TRUE_PBR)
+#			if defined(TRUE_PBR) && defined(FUR_SHELLS)
+	if (!frontFace && !isThinSurface && input.FurShell <= 0.0)
+#			elif defined(TRUE_PBR)
 	if (!frontFace && !isThinSurface)
+#			elif defined(FUR_SHELLS)
+	if (!frontFace && input.FurShell <= 0.0)
 #			else
 	if (!frontFace)
 #			endif
@@ -1294,6 +1359,31 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 
 	float2 uv = input.TexCoord0.xy;
 	float2 uvOriginal = uv;
+
+#	if defined(FUR_SHELLS)
+	// Derivatives are taken outside the branch, which spares the base instance the shell sample, coverage and root test
+	const float furMipScale = exp2(SharedData::MipBias);
+	const float2 furUvDx = ddx(uv);
+	const float2 furUvDy = ddy(uv);
+	const float2 furRootUv = FurShells::GetRootUv(input.FurRoot);
+	const float2 furRootUvDx = ddx(furRootUv);
+	const float2 furRootUvDy = ddy(furRootUv);
+	const float2 furRootDepthSlope = float2(ddx(input.FurRoot.w), ddy(input.FurRoot.w));
+	float4 furSample = 0.0;
+	[branch] if (input.FurShell > 0.0)
+	{
+		furSample = FurShells::TexShell.SampleGrad(SampColorSampler, uv, furUvDx * furMipScale, furUvDy * furMipScale);
+		float furCoverage = FurShells::GetCoverage(FurShells::GetStrandAlpha(furSample), lerp(FurShells::RootThreshold, FurShells::TipThreshold, input.FurShell), furUvDx, furUvDy) * FurShells::GetLayerWeight(input.FurShell);
+		if (FurShells::IsRootCovered(input.FurRoot, furRootUvDx, furRootUvDy, furRootDepthSlope) || furCoverage < screenNoise)
+			discard;
+	}
+#		if defined(MODELSPACENORMALS)
+	float3 furFacingNormal = cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz));
+#		else
+	float3 furFacingNormal = tbnTr[2];
+#		endif
+	float furFacing = abs(dot(furFacingNormal, viewDirection)) * rsqrt(max(dot(furFacingNormal, furFacingNormal), 1e-12));
+#	endif
 
 	// Lattice cell comes from the geometric UV, before the parallax block below rewrites uv.
 #	if !defined(LANDSCAPE) && (defined(TERRAIN_VARIATION_MESH) || defined(EMAT))
@@ -1741,6 +1831,10 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	sampledBaseColor.rgb = GetFacegenRGBTintBaseColor(sampledBaseColor.rgb, uv);
 #		endif
 	baseColor = Permutation::BaseTextureIsWorking ? sampledBaseColor : ColorManagement::DiffuseToWorking(sampledBaseColor, PBRTextures);
+#		if defined(FUR_SHELLS)
+	[branch] if (FurShells::ShellColor > 0.0 && input.FurShell > 0.0)
+		baseColor.rgb = lerp(baseColor.rgb, ColorManagement::DiffuseToWorking(FurShells::GetShellColor(furSample), PBRTextures), FurShells::ShellColor);
+#		endif
 	baseColor.rgb = Color::Albedo(baseColor.rgb);
 	float4 normalColor;
 	MESH_TV_SAMPLE_BIAS(normalColor, TexNormalSampler, SampNormalSampler, uv);
@@ -1855,6 +1949,11 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #	elif defined(FACEGEN_RGB_TINT) && !defined(ENABLE_LL)
 	baseColor.xyz = GetFacegenRGBTintBaseColor(baseColor.xyz, uv);
 #	endif  // FACEGEN
+
+#	if defined(FUR_SHELLS)
+	if (input.FurShell > 0.0)
+		baseColor.xyz *= FurShells::GetDarkening(input.FurShell, furFacing);
+#	endif
 
 #	if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
@@ -2212,6 +2311,12 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 			localShadowPosition *= 1.0 - buriedDepth / pixelDepth;
 		}
 	}
+#	endif
+
+#	if defined(FUR_SHELLS)
+	// Layers are seen from both sides: a normal facing away from the camera is flattened to lie across the view
+	if (input.FurShell > 0.0)
+		worldNormal = normalize(worldNormal - viewDirection * (min(dot(worldNormal, viewDirection), 0.0) - 1e-3));
 #	endif
 
 #	if defined(MODELSPACENORMALS)
@@ -2864,11 +2969,44 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 	}
 #	endif
 
+	// Interior Sun mapped windows: the sun reaches a receiver only through an open pane
+	// rasterized into the window entry map of its cascade.
+	float windowVisibility = 1.0;
+	const bool hasWindowShadows = SharedData::InInterior && SharedData::HasDirectionalShadows && WindowShadow::AnyActive();
+	if (hasWindowShadows) {
+		float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz));
+		float4 positionAbsWS = float4(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, 1);
+		windowVisibility = 0.0;
+		[branch] if (depth <= DirectionalShadows::GetFarDistance(DirectionalShadowLights[0]))
+		{
+			uint cascade, nextCascade;
+			float blend;
+			DirectionalShadows::SelectCascades(DirectionalShadowLights[0], depth, cascade, nextCascade, blend);
+			// In the overlap a cascade without window entries yields to the next one.
+			if (blend > 0 && !WindowShadow::Active(cascade)) {
+				cascade = nextCascade;
+				blend = 0;
+			}
+			windowVisibility = WindowShadow::ActiveVisibility(cascade, mul(DirectionalShadowLights[0].ShadowProj[cascade], positionAbsWS).xyz);
+			// Blend over the cascade overlap so the lattice does not jump as the camera moves.
+			[branch] if (blend > 0 && WindowShadow::Active(nextCascade))
+			{
+				float nextVisibility = WindowShadow::Visibility(nextCascade, mul(DirectionalShadowLights[0].ShadowProj[nextCascade], positionAbsWS).xyz);
+				windowVisibility = lerp(windowVisibility, nextVisibility, smoothstep(0, 1, blend));
+			}
+		}
+	}
+
+	// The window weights track which shadow terms still lack windowVisibility: the
+	// engine shadowmask already includes it, the VSM and probe terms do not.
+	float detailedWindowWeight = windowVisibility;
+	float softWindowWeight = windowVisibility;
+
 	float dirSoftShadow = 1.0;
 	float dirVSMDetailedShadow = 1.0;
 
 #	if defined(VOLUMETRIC_SHADOWS)
-	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows())
+	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows() && windowVisibility > 0)
 		dirSoftShadow = ShadowSampling::GetLightingShadow(input.WorldPosition.xyz, dirVSMDetailedShadow);
 #	endif
 
@@ -2880,9 +3018,11 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 
 	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
 		dirDetailedShadow *= shadowColor.x;
+		detailedWindowWeight = 1.0;
 
 #	if !defined(VOLUMETRIC_SHADOWS)
 		dirSoftShadow = dirDetailedShadow;
+		softWindowWeight = detailedWindowWeight;
 #	endif
 	}
 #	if !defined(DEFERRED)
@@ -2930,7 +3070,7 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	// The parallax shadow only scales dirDetailedShadow, so there is nothing to trace once that is zero.
-	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && dirDetailedShadow != 0.0)
+	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && dirDetailedShadow != 0.0 && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
@@ -2959,8 +3099,11 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 	// Probes are coarse and lagged, so the soft shadow caps them to keep shaded foliage from reading as lit.
 	// Volumetric Shadows gives a stable cap; the shadow mask, which flickers on soft-lit surfaces, is only the fallback.
-	if (UseSkylightingShadowVisibility())
-		dirSoftShadow = min(skylightingShadowVisibility, dirSoftShadow);
+	// Probes never see windows, so each side takes its window weight before the min.
+	if (UseSkylightingShadowVisibility()) {
+		dirSoftShadow = min(skylightingShadowVisibility * windowVisibility, dirSoftShadow * softWindowWeight);
+		softWindowWeight = 1.0;
+	}
 #	endif
 
 #	if defined(TRUE_PBR)
@@ -2972,10 +3115,16 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 		foliageLeakCap = skylightingShadowVisibility;
 #		endif
 		dirDetailedShadow = PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness, foliageLeakCap);
-		dirSoftShadow = PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness, foliageLeakCap);
+		// Once the soft shadow carries the window weight, its leak cap must carry it too.
+		float softLeakCap = softWindowWeight < 1.0 ? foliageLeakCap : foliageLeakCap * windowVisibility;
+		dirSoftShadow = PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness, softLeakCap);
 	}
 	dirDetailedShadow *= dirFrontContactShadow;
 #	endif
+
+	dirDetailedShadow = min(dirDetailedShadow * detailedWindowWeight, windowVisibility);
+	// Filtered moments mix window bars with deeper casters and can leak light through both.
+	dirSoftShadow = min(dirSoftShadow * softWindowWeight, hasWindowShadows ? dirDetailedShadow : windowVisibility);
 
 	// Every directional term below is scaled by one of the two shadow factors, so a pixel where both are
 	// zero needs neither the light's attenuation nor its BRDF.
@@ -3309,7 +3458,7 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #	if defined(BODY_FLUIDS_VOLUME)
 	float3 emitColor = 0.0;
 #	else
-	float3 emitColor = EmitColor;
+	float3 emitColor = EmitColor * Permutation::MaterialEmissiveMultiplier;
 #	if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	bool hasEmissive = (0x3F & (Permutation::PixelShaderDescriptor >> 24)) == Permutation::LightingTechnique::Glowmap;
 #		if defined(TRUE_PBR)
@@ -3939,6 +4088,10 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 		skinSSSAmount *= skinData.sssParams.z;
 #			endif
 	psout.Masks = float4(saturate(skinSSSAmount), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), masksZ, psout.Diffuse.w);
+#			if defined(FUR_SHELLS)
+	if (input.FurShell > 0.0)
+		psout.Masks.x = 0;
+#			endif
 #		else
 	psout.Masks = float4(0, 0, masksZ, psout.Diffuse.w);
 #		endif
@@ -4025,6 +4178,11 @@ EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFa
 #		else
 	psout.Diffuse = OIT_Capture(int2(input.Position.xy), psout.Diffuse, input.Position.z);
 #		endif
+#	endif
+
+#	if defined(FUR_SHELLS_DEPTH)
+	// The prepass writes no color; only its discards and its depth count
+	psout = (PS_OUTPUT)0;
 #	endif
 
 	return psout;

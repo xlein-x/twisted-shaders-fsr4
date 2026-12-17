@@ -1,17 +1,26 @@
-# Twisted Shaders 1.0.2 + AMD FSR 4.1.2
+# Twisted Shaders + AMD FSR 4.1.2
 
-Twisted Shaders 1.0.2 with AMD FSR 4.1.2 upscaling (FidelityFX SDK 2.4.0) ported in.
+Twisted Shaders with AMD FSR 4.1.2 upscaling (FidelityFX SDK 2.4.0) ported in.
+
+## Versions
+
+The patch replaces the Twisted Shaders DLL, so each build only works with the Twisted Shaders version it was built from.
+
+| Twisted Shaders | Source in this repository |
+|---|---|
+| 1.1.0 | `main` branch, tag `v1.1.0-fsr4.1.2` |
+| 1.0.2 | tag `v1.0.2-fsr4.1.2` |
 
 ## Sources
 
 | Part | Source |
 |---|---|
-| Twisted Shaders | https://github.com/TwistedModding/Twisted-Shaders, tag `ts-v1.0.2` |
+| Twisted Shaders | https://github.com/TwistedModding/Twisted-Shaders, tags `ts-v1.1.0` and `ts-v1.0.2` |
 | FSR 4.1.2 | https://github.com/5235aa-web/skyrim-community-shaders, branch `feat/fsr4-upscaling`, commit `20100251` |
 
 ## Changes
 
-- The FSR4 commit was cherry-picked onto `ts-v1.0.2`. Everything merged cleanly except:
+- The FSR4 commit was cherry-picked onto `ts-v1.0.2`, and the result onto `ts-v1.1.0`. The Upscaling code is the same in both Twisted versions, so the 1.1.0 port applied without conflicts. On 1.0.2, everything merged cleanly except:
   - `src/Features/Upscaling/DX12SwapChain.h`
   - `src/Features/Upscaling/DX12SwapChain.cpp`
 - How the conflicts were resolved:
@@ -53,8 +62,8 @@ With MSVC 14.52 (VS 2026), set `CXXFLAGS=/wd4324` before configuring. Otherwise 
 
 ## Installing (MO2)
 
-1. Install Twisted Shaders 1.0.2.
-2. Install `SKSE/Plugins/CommunityShaders.dll` and `Shaders/Upscaling/FidelityFX/*.dll` from the build as a separate mod that overrides Twisted Shaders.
+1. Install Twisted Shaders 1.1.0 or 1.0.2.
+2. Use the build that matches that Twisted version. Install `SKSE/Plugins/CommunityShaders.dll` and `Shaders/Upscaling/FidelityFX/*.dll` from the build as a separate mod that overrides Twisted Shaders.
 3. Do not use the original `CommunityShaders-FSR4.1.2Patch` together with this. Its DLL is built on Community Shaders and breaks Twisted's shaders.
 
 FSR 4.1.2 needs an AMD RX 6000/7000/9000 GPU or a supported Ryzen AI APU. Other GPUs fall back to FSR 3.1.

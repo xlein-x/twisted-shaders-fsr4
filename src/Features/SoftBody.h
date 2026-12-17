@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Profiler.h"
 #include "Utils/AsyncShaderSet.h"
 #include "Utils/BufferRangeAllocator.h"
 
@@ -41,6 +42,8 @@ struct SoftBody : Feature
 	void BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a_pass);
 	/** @brief Once the engine has set its state for the draw: switches a shape with surface records to curved triangles. */
 	void PreDraw();
+	/** @brief Descriptor bits of a vertex shader another feature binds over this draw's, such as Fur Shells'; rebinds the curved stages to match if they are bound. Cleared at EndDraw. */
+	void SwitchCurve(uint32_t a_vertexFlags);
 	void EndDraw();
 
 	/** @brief Whether the Utility pass can draw curved triangles. */
@@ -134,11 +137,19 @@ private:
 		uint64_t provider;
 		uint64_t serial;
 		uint64_t previousSerial;
+		bool namesLayers;
 		Slot* slot = nullptr;
 		std::array<std::optional<uint32_t>, kDynamicKinds> first{};
 		// Index in shapes of the entry whose slot tracks the upload of each kind; another entry when the two share records
 		std::array<uint32_t, kDynamicKinds> source{};
 		bool settling = false;
+	};
+
+	// A shape published as a layer of another, drawn with that shape's entry
+	struct Layer
+	{
+		const void* geometry;
+		const FrameShape* base;
 	};
 
 	// Hull and domain shader for one vertex shader variant; each null until its compile lands, or for good when it failed
@@ -171,10 +182,12 @@ private:
 	/// The CPU records of a kind a shape was published with; shapes of one publication given the same records share them.
 	static const void* RecordsOf(const SoftBodyProviders::Shape& a_shape, size_t a_kind);
 	const FrameShape* FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton);
+	const FrameShape* FindLayer(const void* a_geometry) const;
 	const CurveStages& GetCurveStages(const RE::BSShader& a_shader, uint32_t a_descriptor);
 
 	std::vector<std::shared_ptr<const SoftBodyProviders::Publication>> publications;
 	std::vector<FrameShape> shapes;
+	std::vector<Layer> layers;  // by geometry
 	std::unordered_map<const void*, Slot> slots;
 	std::vector<const FrameShape*> byVertexBuffer;
 	std::vector<uint32_t> contactScratch;
@@ -184,11 +197,13 @@ private:
 	uint32_t cardShapes = 0;
 	uint32_t sharedDraws = 0;
 	uint32_t sharedDrawsLastFrame = 0;
+	std::optional<Profiler::ScopedPass> layerTiming;
 	uint frame = UINT_MAX;
 	bool bound = false;
 	uint32_t variant = 0;       // descriptor bit of the SOFT_BODY variants bound for this draw, 0 when none are
 	bool pixelVariant = false;  // the pixel shader was switched too
 	bool curvePending = false;  // the shape bound for this draw has surface records
+	uint32_t curveVertexFlags = 0;  // descriptor bits of the vertex shader bound over this build's for the current draw
 	float curveStrength = 0.0f;
 	std::map<std::pair<RE::BSShader::Type, uint32_t>, CurveStages> curveStages;  // nodes stay put while their compiles run
 	Util::AsyncShaderSet curveShaders;

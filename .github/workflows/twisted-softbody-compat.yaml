@@ -1,0 +1,225 @@
+name: "Twisted: Soft Body Compatibility"
+
+# Checks that master's Soft Body still merges, fits and builds on other Community Shaders forks.
+# Each fork has an integration branch here holding the fork with Soft Body hooked in by hand. A job
+# merges the fork's latest release into its integration branch, takes Soft Body's own files from master
+# and fits them to the fork, checks descriptor bits
+# and output semantics, compiles the Soft Body shader variants and builds the plugin. The patch (the
+# DLL and the files Soft Body changes, to install over that fork release) is kept as a workflow
+# artifact. On the weekly run (or a manual run with publish set) the patch is uploaded as a new version
+# of the fork's file on the Soft Body Nexus page; each file's first version is uploaded by hand.
+
+on:
+    schedule:
+        - cron: "0 6 * * 1"
+    workflow_dispatch:
+        inputs:
+            publish:
+                description: "Upload passing patches to the Soft Body Nexus page"
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+
+env:
+    NEXUS_GAME: skyrimspecialedition
+    NEXUS_MOD_ID: "200564"
+
+jobs:
+    check:
+        name: ${{ matrix.target }}
+        runs-on: windows-2025
+        timeout-minutes: 150
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - target: open-shaders
+                      branch: softbody/open-shaders
+                      repository: alandtse/open-shaders
+                      ref: latest-release
+                      fit: --record-slot 90
+                      allow: ""
+                      nexus-match: openshaders
+                      nexus-name: OpenShaders v{version} SoftBody Patch
+                      fork-name: Open Shaders
+                      shader-runs: --define VR --no-curve;--define FUR_SHELLS
+        steps:
+            - name: Checkout ${{ matrix.branch }}
+              uses: actions/checkout@v6
+              with:
+                  ref: ${{ matrix.branch }}
+                  fetch-depth: 0
+                  filter: blob:none
+                  persist-credentials: false
+
+            - name: Merge ${{ matrix.repository }}@${{ matrix.ref }}
+              id: merge
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  ref="${{ matrix.ref }}"
+                  label=""
+                  if [ "$ref" = latest-release ]; then
+                      tag=$(gh api "repos/${{ matrix.repository }}/releases/latest" --jq .tag_name)
+                      ref="refs/tags/$tag"
+                      label="$tag"
+                  fi
+                  git fetch --filter=blob:none "https://github.com/${{ matrix.repository }}.git" "$ref"
+                  base=$(git rev-parse FETCH_HEAD^{commit})
+                  [ -n "$label" ] || label="${ref}-$(git rev-parse --short "$base")"
+                  echo "base=$base" >> "$GITHUB_OUTPUT"
+                  # Only a release build becomes a Nexus version: the release's own version number
+                  case "$label" in v[0-9]*) echo "version=${label#v}" >> "$GITHUB_OUTPUT" ;; esac
+                  echo "label=$label" >> "$GITHUB_OUTPUT"
+                  echo "### ${{ matrix.target }}: ${{ matrix.branch }} ($(git rev-parse --short HEAD)) + ${{ matrix.repository }}@$label" >> "$GITHUB_STEP_SUMMARY"
+                  # A merge cannot take the branch back to an older release: the patch would then not match it
+                  if git log --format=%an "$base..HEAD" | grep -qv '^TwistedModding$'; then
+                      echo "::error::${{ matrix.branch }} holds ${{ matrix.repository }} commits newer than $label; rebuild it on $label"
+                      exit 1
+                  fi
+                  if ! git -c user.name=ci -c user.email=ci@localhost merge --no-ff --no-edit "$base"; then
+                      echo "::error::$label no longer merges into ${{ matrix.branch }}"
+                      { echo "Conflicts:"; git diff --name-only --diff-filter=U | sed 's/^/- /'; } | tee -a "$GITHUB_STEP_SUMMARY"
+                      exit 1
+                  fi
+                  git submodule update --init --recursive
+
+            - name: Take Soft Body from master
+              shell: bash
+              run: |
+                  # Blobs come straight from master's commit: the partial clone cannot be relied on to fetch them
+                  paths=(src/Features/SoftBody.cpp src/Features/SoftBody.h src/Features/SoftBodyProviders.cpp
+                         src/Features/SoftBodyProviders.h "features/Soft Body" include/CSVertexDeformationAPI.h
+                         include/CSVertexDeformationRecords.LICENSE src/Utils/BufferRangeAllocator.h
+                         tools/softbody-compat.py tools/softbody-shader-check.py)
+                  git fetch --filter=blob:none origin master
+                  sha=$(git rev-parse FETCH_HEAD)
+                  git ls-tree -r --name-only "$sha" -- "${paths[@]}" | while IFS= read -r path; do
+                      mkdir -p "$(dirname "$path")"
+                      curl -fsSL --retry 3 -o "$path" "https://raw.githubusercontent.com/${{ github.repository }}/$sha/${path// /%20}"
+                  done
+                  git add -- "${paths[@]}"
+                  echo "Soft Body from master ${sha:0:10}" >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Fit and check descriptor bits and semantics
+              shell: bash
+              run: |
+                  allow=()
+                  [ -n "${{ matrix.allow }}" ] && allow=(--allow-collision ${{ matrix.allow }})
+                  python tools/softbody-compat.py --root . ${{ matrix.fit }} "${allow[@]}" | tee fit.txt
+                  { echo '```'; cat fit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Compile Soft Body shader variants
+              shell: bash
+              run: |
+                  failed=0
+                  IFS=';' read -ra runs <<< ";${{ matrix.shader-runs }}"
+                  for run in "${runs[@]}"; do
+                      python tools/softbody-shader-check.py --root . $run > shaders.txt || failed=1
+                      grep -E '^(FAIL|error)' shaders.txt || true
+                      echo "Shader variants${run:+ ($run)}: $(tail -1 shaders.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+                  done
+                  exit $failed
+
+            - name: Setup Build Environment
+              uses: ./.github/actions/setup-build-environment
+              with:
+                  cache-key-suffix: "softbody-${{ matrix.target }}"
+                  cmake-preset: PR
+                  build-dir: build/PR
+
+            - name: Build
+              uses: lukka/run-cmake@v10
+              with:
+                  configurePreset: PR
+                  buildPreset: PR
+
+            - name: Package the patch
+              shell: bash
+              run: |
+                  # Shipped files that differ from the fork release, at their install paths, plus the plugin
+                  mkdir -p patch/SKSE/Plugins
+                  cp build/PR/aio/SKSE/Plugins/CommunityShaders.dll patch/SKSE/Plugins/
+                  git diff --name-only --diff-filter=AM "${{ steps.merge.outputs.base }}" -- package features |
+                      sed -E 's#^package/##; s#^features/[^/]+/##' | while read -r path; do
+                          [ -f "build/PR/aio/$path" ] || continue
+                          mkdir -p "patch/$(dirname "$path")"
+                          cp "build/PR/aio/$path" "patch/$path"
+                      done
+                  { echo "Patch files:"; (cd patch && find . -type f | sort | sed 's#^\./#- #'); } | tee -a "$GITHUB_STEP_SUMMARY"
+
+            - name: Upload the patch
+              uses: actions/upload-artifact@v7
+              with:
+                  name: SoftBody-${{ matrix.target }}-${{ steps.merge.outputs.label }}-patch
+                  path: patch/
+                  retention-days: 30
+
+            - name: Find the Nexus file
+              id: nexus
+              if: steps.merge.outputs.version != '' && (github.event_name == 'schedule' || inputs.publish) && github.repository == 'TwistedModding/Twisted-Shaders'
+              shell: bash
+              env:
+                  API_KEY: ${{ secrets.NEXUS_API_KEY }}
+                  MATCH: ${{ matrix.nexus-match }}
+                  NAME: ${{ matrix.nexus-name }}
+                  VERSION: ${{ steps.merge.outputs.version }}
+              run: |
+                  python - << 'PYEOF'
+                  import json, os, re, urllib.request
+
+                  def get_json(path):
+                      request = urllib.request.Request(f'https://api.nexusmods.com/v3/{path}', headers={
+                          'apikey': os.environ['API_KEY'], 'User-Agent': 'twisted-shaders-ci/1.0', 'Accept': 'application/json'})
+                      with urllib.request.urlopen(request, timeout=30) as response:
+                          return json.load(response)
+
+                  mod_id = get_json(f"games/{os.environ['NEXUS_GAME']}/mods/{os.environ['NEXUS_MOD_ID']}")['data']['id']
+                  # Files are named after the fork release they install over, e.g. "OpenShaders v2.27.0 SoftBody Patch"
+                  def key(name):
+                      return re.sub(r'[^a-z0-9.]', '', name.casefold())
+
+                  version = os.environ['VERSION']
+                  files = [f for f in get_json(f'mods/{mod_id}/files')['data']['mod_files']
+                           if f.get('is_active') and key(f.get('name', '')).startswith(os.environ['MATCH']) and 'softbodypatch' in key(f.get('name', ''))]
+                  file_id, exists = '', False
+                  if len(files) != 1:
+                      names = ', '.join(repr(f.get('name')) for f in files) or 'none'
+                      print(f"::notice::Need one active '{os.environ['MATCH']} ... SoftBody Patch' file on mod {mod_id} (found: {names}); upload its first version by hand")
+                  else:
+                      file_id = files[0]['id']
+                      versions = [v for v in get_json(f'mod-files/{file_id}/versions')['data']['versions'] if v.get('category') not in ('archived', 'removed')]
+                      exists = version in key(files[0].get('name', '')) or any(
+                          v.get('version') == version or version in key(v.get('name') or '') for v in versions)
+                  with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+                      out.write(f'mod_id={mod_id}\nfile_id={file_id}\nexists={str(exists).lower()}\n')
+                      out.write(f"name={os.environ['NAME'].replace('{version}', version)}\n")
+                  print(f"mod {mod_id}, file {file_id or 'missing'}, version {os.environ['VERSION']} already uploaded: {exists}")
+                  PYEOF
+
+            - name: Archive the patch
+              id: archive
+              if: steps.nexus.outputs.file_id != '' && steps.nexus.outputs.exists != 'true'
+              shell: bash
+              run: |
+                  name="SoftBody-${{ matrix.target }}-${{ steps.merge.outputs.version }}.7z"
+                  (cd patch && 7z a -t7z -mx9 "../$name" . > /dev/null)
+                  echo "file=$name" >> "$GITHUB_OUTPUT"
+
+            - name: Upload to Nexus
+              if: steps.archive.outputs.file != ''
+              uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+              with:
+                  api_key: ${{ secrets.NEXUS_API_KEY }}
+                  mod_id: ${{ steps.nexus.outputs.mod_id }}
+                  file_id: ${{ steps.nexus.outputs.file_id }}
+                  filename: ${{ steps.archive.outputs.file }}
+                  version: ${{ steps.merge.outputs.version }}
+                  display_name: ${{ steps.nexus.outputs.name }}
+                  description: "Soft Body patch for ${{ matrix.fork-name }} ${{ steps.merge.outputs.version }}. Install over that exact release as a separate mod that overwrites it, then delete the shader cache. Unofficial: not supported by the ${{ matrix.fork-name }} authors."
+                  category: optional
+                  show_requirements_pop_up: true
+                  update_mod_version: false

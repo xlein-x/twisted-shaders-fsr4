@@ -1,0 +1,19 @@
+build/
+bin/
+dist/
+.idea/
+.vs*/
+CMakeUserPresets.json
+shadertoolsconfig.json
+.vscode
+/imgui.ini
+
+# Folder view configuration files
+**/.DS_Store
+.claude/settings.local.json
+
+**/__pycache__/
+
+# Large third-party DLLs: download from their official sources (see FSR4-PORT-README.md)
+/features/Upscaling/Shaders/Upscaling/FidelityFX/amd_fidelityfx_upscaler_dx12.dll
+/features/Upscaling/Shaders/Upscaling/Streamline/nvngx_dlss.dll

@@ -1,0 +1,46 @@
+#pragma once
+
+#include <string_view>
+
+namespace Plugin
+{
+	using namespace std::literals;
+
+	inline constexpr REL::Version VERSION
+	{
+		// clang-format off
+		@PROJECT_VERSION_MAJOR@u,
+		@PROJECT_VERSION_MINOR@u,
+		@PROJECT_VERSION_PATCH@u,
+		// clang-format on
+	};
+
+	inline constexpr auto NAME = "@PROJECT_NAME@"sv;
+
+	/// Public brand shown in UI, messages and logs; never use it for file or plugin identity.
+	inline constexpr auto DISPLAY_NAME = "@PLUGIN_DISPLAY_NAME@"sv;
+
+	/// Log file base name; differs from NAME, which must stay the SKSE plugin identity.
+	inline constexpr auto LOG_NAME = "@PLUGIN_LOG_NAME@"sv;
+
+	/// Twisted Shaders release version shown to users; VERSION is the Community Shaders base.
+	inline constexpr auto RELEASE_VERSION = "@PLUGIN_RELEASE_VERSION@"sv;
+
+	/// Git tag of this release.
+	inline constexpr auto RELEASE_TAG = "ts-v@PLUGIN_RELEASE_VERSION@"sv;
+
+	/// Full git describe string against release tags, e.g. "ts-v1.0.0", "ts-v1.0.0-3-gabcdef1-dirty".
+	inline constexpr auto BUILD_DESCRIBE = "@GIT_DESCRIBE@"sv;
+
+	/// True for a clean build of the commit RELEASE_TAG points to.
+	inline constexpr bool IS_RELEASE_BUILD = BUILD_DESCRIBE == RELEASE_TAG;
+
+	/// Build branch, "*" for local (non-CI) builds; empty when detached.
+	inline constexpr auto BUILD_BRANCH = "@GIT_BRANCH@"sv;
+
+	/// Short commit hash of the build; empty when git was unavailable.
+	inline constexpr auto BUILD_HASH = "@GIT_HASH@"sv;
+
+	/// True when the working tree had uncommitted changes to tracked files at configure time.
+	inline constexpr bool BUILD_DIRTY = @GIT_DIRTY@;
+}

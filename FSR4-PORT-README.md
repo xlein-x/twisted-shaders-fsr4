@@ -18,6 +18,7 @@ Twisted Shaders 1.0.2 with AMD FSR 4.1.2 upscaling (FidelityFX SDK 2.4.0) ported
   - Twisted's DLSS-G back buffer ring (`kMaxBackBuffers` = 5) and `CreateSwapChainDirect` are kept.
   - FSR4's separate upscale command list ring (`kMaxUpscaleInFlight` = 3) is added, together with `CreateSharedFence`, `CreateHeadlessInterop`, `BeginUpscaleCommandList`, `EndUpscaleCommandList` and `WaitForUpscaleIdle`.
 - Twisted-specific fix: `CreateHeadlessInterop` reuses a D3D12 device and queue already created by the DLSS-G probe on NVIDIA GPUs. The original FSR4 code replaced that device.
+- Twisted bug fix: `ScreenSpaceGI::DrawSSGI` no longer crashes when the world map opens with a flat paper map mod (FlatMapMarkersSSE, for example FWMF) and the experimental HQ Specular IL option off. It cleared a texture that only exists while that option is on.
 - FidelityFX SDK 2.4.0 headers are in `include/FidelityFX/`.
 - AMD SDK 2.4.0 runtime DLLs are in `features/Upscaling/Shaders/Upscaling/FidelityFX/`.
 

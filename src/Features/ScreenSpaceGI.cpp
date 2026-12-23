@@ -798,7 +798,9 @@ void ScreenSpaceGI::DrawSSGI()
 		context->ClearUnorderedAccessViewFloat(texAoOutput->uav.get(), clr);
 		context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
 		context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
-		context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
+		// Only allocated while the experimental specular GI option is on.
+		if (auto* specularUAV = SpecularUAV(outputAoIdx))
+			context->ClearUnorderedAccessViewFloat(specularUAV, clr);
 		return;
 	}
 
